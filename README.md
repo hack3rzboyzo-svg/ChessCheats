@@ -16,7 +16,7 @@ It needs no browser extension and no access to any website. It only looks at you
 > You use it entirely at your own risk. The author takes no responsibility for bans, closed accounts or anything else that happens as a result of misusing it.
 
 <!-- Add a screenshot or GIF here, e.g. ![Demo](docs/demo.gif) -->
-![Docs/overlay.jpg](Docs/overlay.png)
+
 
 
 
