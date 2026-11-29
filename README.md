@@ -17,8 +17,8 @@ It needs no browser extension and no access to any website. It only looks at you
 
 <!-- Add a screenshot or GIF here, e.g. ![Demo](docs/demo.gif) -->
 ![Docs/banned.jpg](Docs/banned.png)
-![Docs/overlay.jpg](Docs/overlay.png)
 ![Docs/Calibrate.jpg](Docs/Calibrate.png)
+![Docs/overlay.jpg](Docs/overlay.png)
 
 
 
