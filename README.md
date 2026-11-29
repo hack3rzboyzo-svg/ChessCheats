@@ -3,7 +3,7 @@
 **Made by [hack3rzboyzo-svg](https://github.com/hack3rzboyzo-svg)**
 
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
-![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
+![Platform: macOS/Windows(Testing)](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Engine: Stockfish](https://img.shields.io/badge/engine-Stockfish-green)
 
 A Python tool that **watches a chess board on your screen**, works out the position, asks **Stockfish** for the best move, and **draws it on top of the board**: a blue frame on the square to move from and a green frame on the square to move to, plus a small label with the move and evaluation.
