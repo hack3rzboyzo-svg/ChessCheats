@@ -1,2 +1,5 @@
 mss
-chess
+opencv-python-headless
+numpy
+python-chess
+PySide6
