@@ -16,8 +16,6 @@ It needs no browser extension and no access to any website. It only looks at you
 > You use it entirely at your own risk. The author takes no responsibility for bans, closed accounts or anything else that happens as a result of misusing it.
 
 <!-- Add a screenshot or GIF here, e.g. ![Demo](docs/demo.gif) -->
-![Docs/banned.jpg](Docs/banned.png)
-![Docs/Calibrate.jpg](Docs/Calibrate.png)
 ![Docs/overlay.jpg](Docs/overlay.png)
 
 
@@ -30,6 +28,7 @@ This project is meant for **learning and analysis**: playing against bots, pract
 
 **Do not use it in rated or live games against other people.** Getting engine help in a game against a human breaks the fair-play rules of chess.com, Lichess and every other major platform. Those sites detect it, and **accounts that are caught get banned**. It is also unfair to your opponent. If you play a friend, only do it with their knowledge and agreement.
 
+![Docs/banned.jpg](Docs/banned.png)
 ---
 
 ## Features
@@ -115,6 +114,8 @@ Go to **System Settings → Privacy & Security → Screen Recording**, switch on
 4. Play. On your turn, frames and a label appear on the board. Press **Ctrl+C** in the terminal to stop.
 
 > **Tip:** start the script at the beginning of a game, or have the starting position showing when you launch it. See [Joining a game in progress](#joining-a-game-in-progress) for the alternative.
+> 
+> ![Docs/Calibrate.jpg](Docs/Calibrate.png)
 
 ### Options
 
@@ -149,6 +150,8 @@ python3 main.py --engine /opt/homebrew/bin/stockfish
 | Label above the board | Best move and evaluation from your side's point of view, e.g. `Nf3  +0.35` |
 | `Opponent's move...` | Waiting for the other side |
 | `Waiting for a new game...` | Not following a game yet. Start a new game. |
+
+![Docs/overlay.jpg](Docs/overlay.png)
 
 The terminal also prints each move it detected and the position as FEN, which is handy for checking it matches the real board.
 
