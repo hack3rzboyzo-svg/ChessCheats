@@ -123,6 +123,8 @@ python3 -m pip install --user --break-system-packages -r requirements.txt
 1. Start the tool. The control window opens.
 2. Pick a speed. Keep dumbness at 6 unless you know better. Press **Start**.
 3. **Start a new game** so the starting position is on screen. The log shows:
+   
+   ![Docs/banned.jpg](Docs/menu.png)
 
 ```
 Board found at [224, 157, 750, 750].
