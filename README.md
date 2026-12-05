@@ -3,45 +3,51 @@
 **Made by [hack3rzboyzo-svg](https://github.com/hack3rzboyzo-svg)**
 
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
-![Platform: macOS/Windows(Testing)](https://img.shields.io/badge/platform-macOS-lightgrey)
+![Platform: macOS/Windows/Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 ![Engine: Stockfish](https://img.shields.io/badge/engine-Stockfish-green)
 
 A Python tool that **watches a chess board on your screen**, works out the position, asks **Stockfish** for the best move, and **draws it on top of the board**: a blue frame on the square to move from and a green frame on the square to move to, plus a small label with the move and evaluation.
 
-It needs no browser extension and no access to any website. It only looks at your screen, so it works with any site or app that shows a standard chess board.
+No browser extension, no site access. It only looks at your screen, so it works with any site or app that shows a standard chess board.
 
-> [!WARNING]
-> **Your account can and will get banned if you misuse this.**
-> Using engine suggestions in a game against another person is cheating. Chess.com, Lichess and other platforms detect it and close accounts, usually permanently. Use this tool only for bot games, practice, analysis and study.
-> You use it entirely at your own risk. The author takes no responsibility for bans, closed accounts or anything else that happens as a result of misusing it.
+## Warning
 
-<!-- Add a screenshot or GIF here, e.g. ![Demo](docs/demo.gif) -->
-
-
-
-
----
-
-## Fair play: please read first
-
-This project is meant for **learning and analysis**: playing against bots, practising, reviewing your own games, and studying openings.
-
-**Do not use it in rated or live games against other people.** Getting engine help in a game against a human breaks the fair-play rules of chess.com, Lichess and every other major platform. Those sites detect it, and **accounts that are caught get banned**. It is also unfair to your opponent. If you play a friend, only do it with their knowledge and agreement.
-
+> **Your account can get banned for this.** Using engine suggestions in a game against a person is cheating. Chess.com and Lichess run statistical fair-play checks and close accounts, usually permanently.
+> 
 ![Docs/banned.jpg](Docs/banned.png)
----
+>
+> **The biggest risk factor is accuracy.** A run of 95–100% accuracy games with instant replies is a signature, not a coincidence. Full power below is the most accurate *and* the most detectable. The dumbness and speed controls exist to buy back a human-looking profile.
+>
+> Use it at your own risk. The author takes no responsibility for bans, closed accounts, or anything else.
+
+## Fair play, and how not to get caught
+
+Two separate questions: is it cheating, and will it get caught. It is cheating in any game against a human; that doesn't change. Getting caught is a statistics problem — chess.com never inspects your browser, it reviews your games afterwards.
+
+| Signal | What makes it look human |
+|---|---|
+| Accuracy % | 70–85%, not 95+ |
+| Time per move | Varied, long thinks, quick recaptures |
+| Engine move match | Playing the 2nd and 3rd best move often |
+| Opening repertoire | Not the same 12 moves every game |
+| Strength vs. rating | Roughly flat with your account level |
+
+This tool addresses all five. Dumbness controls the first three and the fourth; the opening book varies your first ten moves; the pacing varies your timing. Accuracy is the one you steer by hand — keep it in the 70s and 80s at your own rating.
 
 ## Features
 
-- **Finds the board by itself** anywhere on the main screen, at any size, in any colour theme. Move or resize the window and it finds the board again.
-- **Learns each game from the starting position.** It works out which pieces are white and which are black from their brightness, which way up the board is, and which side you are playing (the colour at the bottom).
-- **Follows the game move by move**, including captures, castling, en passant, promotions (assumed to be queens), take-backs, and a reply played before the screen was checked.
-- **Exact rules state.** Because it tracks from the start, castling rights, en passant and whose turn it is are always right.
-- **Only suggests on your turn.** On the opponent's turn the label says "Opponent's move...".
-- **Fast.** It reads only the squares that changed and skips work while the board is still.
-- **Click-through overlay**, so it never gets in the way of your mouse.
-
----
+- **Control window** — speed, dumbness, side, live preview, log, Start/Stop. No flags needed.
+- **Finds the board by itself** anywhere on the main screen, at any size, in any colour theme.
+- **Learns each game from the starting position**: which pieces are white and black, which way up the board is, which side you play.
+- **Follows the game move by move**, including captures, castling, en passant, promotions, take-backs and a reply played before the screen was checked.
+- **Exact rules state**, because it tracks from the start: castling rights, en passant and turn order are always right.
+- **Only suggests on your turn.**
+- **Paced, not instant.** The destination square stays grey with a countdown, then turns green. Optional hide-until-ready.
+- **Dumbness meter (0–10)** that makes moves look weak without losing: auto-clamped when the position sharpens, mates in 1–3 always taken, every candidate inside a hard window from the best move.
+- **Opening book** with eight mainlines so games differ.
+- **Full power** for maximum strength, with a red ban warning in the window and on the overlay.
+- **Click-through overlay**, so it never blocks your mouse.
+![Docs/banned.jpg](Docs/menu.png)
 
 ## How it works
 
@@ -51,194 +57,208 @@ flowchart LR
     B --> C[Starting position seen?<br/>learn colours + orientation]
     C --> D[Per square:<br/>empty / white / black]
     D --> E[Match the change to<br/>legal moves<br/>python-chess]
-    E --> F[Stockfish<br/>best move]
-    F --> G[Overlay frames + label<br/>PySide6]
+    E --> F[Stockfish<br/>multi-move analysis]
+    F --> G[humanizer<br/>dumbness + pacing]
+    G --> H[Overlay frames + label<br/>PySide6]
 ```
 
-1. **Capture** the screen and **find the board** by looking for the repeating pattern of eight evenly spaced columns and rows of alternating colours.
-2. When a **starting position** is on screen, learn how to see the pieces and which colour is which, and start a fresh game.
-3. After every change, read each square as *empty / white piece / black piece* and find the one or two **legal moves** that explain the change.
-4. Give the resulting position to **Stockfish** and draw its best move.
+1. **Capture** the screen and **find the board** by looking for eight evenly spaced rows and columns of alternating colours.
+2. When a **starting position** is on screen, learn to see the pieces and which colour is which, and start a fresh game.
+3. After every change, read each square as _empty / white piece / black piece_ and find the one or two **legal moves** that explain it.
+4. Give the position to **Stockfish**, take several candidates, and let the **humanizer** pick one and time it.
 
-Because it never has to recognise piece *shapes* while tracking, it copes with unusual and translucent board themes.
-
----
+Because it never has to recognise piece _shapes_ while tracking, it copes with unusual and translucent board themes.
 
 ## Requirements
 
-- **macOS** (developed and tested there; the capture and overlay code may work elsewhere but is untested)
+- **macOS**, Windows or Linux
 - **Python 3.10+**
-- **[Stockfish](https://stockfishchess.org/)** installed separately (it is not bundled)
+- **[Stockfish](https://stockfishchess.org/)** installed separately — not bundled
 - Python packages: `mss`, `opencv-python-headless`, `numpy`, `python-chess`, `PySide6`
-
----
 
 ## Installation
 
+No virtual environment, no build step. The launchers check for Python, install the packages into your user site, verify Stockfish, and only then start.
+
+**Windows**
+
+```bat
+winget install Stockfish
+```
+
+Then double-click **`Start Chess Assistant.bat`**.
+
+**macOS**
+
 ```bash
-# 1. Install Stockfish
 brew install stockfish
+chmod +x "Start Chess Assistant.sh"        # once only
+bash "Start Chess Assistant.sh"
+```
 
-# 2. Get the code
-git clone https://github.com/hack3rzboyzo-svg/<repo-name>.git
-cd <repo-name>
+`.sh` files don't run on double-click by default. To make them do so, right-click the file → **Get Info** → **Open with: Terminal**, then **Change All**.
 
-# 3. Create a virtual environment and install the packages
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+**Linux**
+
+```bash
+sudo apt install stockfish
+python3 -m pip install --user -r requirements.txt
+python3 main.py
+```
+
+If pip refuses with `externally-managed-environment`, the launchers retry with `--break-system-packages` automatically. Doing it by hand:
+
+```bash
+python3 -m pip install --user --break-system-packages -r requirements.txt
 ```
 
 ### Allow screen capture (macOS)
 
-Go to **System Settings → Privacy & Security → Screen Recording**, switch on your terminal app (Terminal, iTerm, VS Code...), then **quit and reopen the terminal**. Without this, macOS shows the script only your wallpaper and no windows.
+**System Settings → Privacy & Security → Screen Recording**, enable your terminal (and Python, if listed), then **quit and reopen** the launcher. Without this macOS shows only your wallpaper.
 
----
+![Docs/banned.jpg](Docs/applehelp.png)
 
 ## Usage
 
-1. Open a chess board in your browser or an app. Using a bot or practice game is ideal.
-2. In a terminal, from the project folder:
+1. Start the tool. The control window opens.
+2. Pick a speed. Keep dumbness at 6 unless you know better. Press **Start**.
+3. **Start a new game** so the starting position is on screen. The log shows:
 
-   ```bash
-   python3 main.py
-   ```
+```
+Board found at [224, 157, 750, 750].
+Tracking this game from the starting position - suggestions for White.
+```
 
-3. **Start a new game** so the starting position is on screen. You should see:
+4. Play. The destination square turns green when it is time to move. Press **Stop** when done.
 
-   ```
-   Board found at [224, 157, 750, 750].
-   Tracking this game from the starting position - suggestions for White.
-   ```
+The preview thumbnail shows exactly what the tool sees. If it isn't your board, the capture box is wrong.
 
-4. Play. On your turn, frames and a label appear on the board. Press **Ctrl+C** in the terminal to stop.
+### Settings
 
-> **Tip:** start the script at the beginning of a game, or have the starting position showing when you launch it. See [Joining a game in progress](#joining-a-game-in-progress) for the alternative.
-> 
-> ![Docs/Calibrate.jpg](Docs/Calibrate.png)
+| Control | Meaning |
+| --- | --- |
+| Speed | How long it waits before showing the move. `normal` = 4–8 s |
+| Dumbness | How sloppy the moves look. `0` = engine, `10` = beginner. Locked to 0 under Full power |
+| Full power | All cores, 2 GB hash, deep search, dumbness 0. Shows the red ban warning |
+| Side | `auto` = whoever is at the bottom of the board |
+| Hide the move until it is time | Keeps the destination square hidden until the countdown ends |
+| Stockfish... | Point at the binary if it is not found automatically |
 
-### Options
+### Full power and the ban warning
+
+Full power sets Stockfish to every CPU core with a 2 GB hash, raises the think budget to at least five seconds, and forces dumbness to 0. A red strip appears in the window and on the overlay:
+
+```
+FULL POWER - high accuracy, ban risk
+```
+
+That strip is the point. Full power plays near-perfect chess, and near-perfect chess is what fair-play detection looks for. Expect 95–100% accuracy and a high share of engine-top moves — fine for bot games, conspicuous in rated games. The dumbness slider unlocks again when Full power is off, so you can keep the strength and restore a human error rate.
+
+### Command line
+
+The window is the default. `--nogui` gives the terminal version with a text menu:
+
+```bash
+python main.py --nogui
+python main.py --nogui --speed slow --dumbness 8
+```
 
 | Option | Meaning |
 | --- | --- |
-| `--color auto\|white\|black\|both` | Which side to suggest for. `auto` (default) = whoever is at the bottom of the board. `both` = whoever is to move. |
-| `--engine PATH` | Path to the Stockfish binary, if it is not found automatically. |
-| `--time SECONDS` | How long Stockfish thinks per move (default `0.25`). Lower is faster, higher is stronger. |
-| `--interval MS` | Milliseconds between screen checks (default `200`). |
-| `--castling auto\|-\|KQkq` | Castling rights when joining a game in progress (see below). |
-| `--flip` / `--no-flip` | Force the board orientation. Only affects joining a game in progress; normally detected automatically. |
-| `--calibration FILE` | Optional calibration file from `calibrate.py`. |
-| `--debug` | Extra output, and saves `debug_board.png` / `debug_capture.png` when squares can't be read. |
-
-Examples:
-
-```bash
-python3 main.py                    # suggestions for whichever side is at the bottom
-python3 main.py --color both       # suggestions for whoever is to move
-python3 main.py --time 0.1         # quicker, slightly weaker suggestions
-python3 main.py --engine /opt/homebrew/bin/stockfish
-```
-
----
+| `--nogui` | No window, terminal menu |
+| `--speed instant\|fast\|normal\|slow\|fullpower` | Preselect a speed |
+| `--dumbness 0-10` | Preselect dumbness |
+| `--fullpower` | Preselect full power |
+| `--profile max\|stealth\|human\|club` | Shortcut for dumbness 0 / 3 / 5 / 7 |
+| `--hide-until-ready` | Hide the destination until it is time |
+| `--color auto\|white\|black\|both` | Which side |
+| `--engine PATH` | Path to Stockfish |
+| `--time SECONDS` | Engine think budget (default `0.5`, forced ≥5 under full power) |
+| `--interval MS` | Screen check interval (default `200`) |
+| `--castling auto\|-\|KQkq` | Castling rights when joining mid-game |
+| `--flip` / `--no-flip` | Force board orientation |
+| `--calibration FILE` | File from `calibrate.py` |
+| `--debug` | Verbose output and debug images |
 
 ## What you'll see
 
 | On screen | Meaning |
 | --- | --- |
-| Blue frame | The square to move **from** |
-| Green frame | The square to move **to** |
-| Label above the board | Best move and evaluation from your side's point of view, e.g. `Nf3  +0.35` |
+| Blue frame | Square to move **from** |
+| Grey frame | Square to move **to** — wait |
+| Green frame (pulsing) | Move now |
+| Red strip | Full power is on |
+| Label above the board | Move and evaluation from your side, e.g. `Nf3  +0.35` |
 | `Opponent's move...` | Waiting for the other side |
-| `Waiting for a new game...` | Not following a game yet. Start a new game. |
-
-![Docs/overlay.jpg](Docs/overlay.png)
-
-The terminal also prints each move it detected and the position as FEN, which is handy for checking it matches the real board.
-
----
 
 ## Joining a game in progress
 
-The default mode needs to see the **starting position**. If you launch the script mid-game, it can still read the position by **recognising piece shapes**, but only if it has already learned how your pieces look.
-
-- Every time it sees a starting position, it also saves that board and piece style into a `themes/` folder next to the scripts, so it is recognised in future sessions.
-- If the style is unknown, it shows *"Waiting for a new game"*. Start one new game and it learns the style.
-- When joining mid-game, castling rights can't be known. By default it assumes castling is allowed if the king and rook are on their home squares. Use `--castling -` for none, or letters such as `--castling Kq`.
-
----
+The default needs the **starting position**. Mid-game it can still read the position by **recognising piece shapes**, but only for a style it has already learned. Every starting position it sees is saved to `themes/` for later. Unknown style: it says _"Waiting for a new game"_. Castling rights can't be known mid-game — it assumes allowed if king and rook are home; override with `--castling -`.
 
 ## Skewed or rotated boards (optional)
 
-Automatic finding works for an upright board. For a skewed or rotated one, run the manual picker once:
+Automatic finding needs an upright board. Otherwise:
 
 ```bash
-python3 calibrate.py              # needs the starting position on screen
-python3 calibrate.py --region-only   # re-pick the corners at any point in a game
+python3 calibrate.py                 # needs the starting position
+python3 calibrate.py --region-only   # re-pick corners any time
 ```
 
-Drag a box roughly round the board, then drag the four corner handles until the green grid sits on the squares. Press **Enter** or click **Confirm**. This saves `calibration.npz`, which `main.py` picks up automatically.
+Drag a box round the board, drag the four corner handles onto the squares, press **Enter**. Writes `calibration.npz`, which `main.py` loads.
 
----
+## Tips
 
-## Tips for best results
-
-- Keep the **whole board visible and uncovered**. Don't let the terminal, Preview or another window sit on top of it.
-- Use the **main display**. Only the primary screen is captured.
-- A big, clear board works best. Avoid heavy arrows or drawings on the board.
-- If your board style changes (a new theme), just start a new game.
-- Lower `--time` if suggestions feel slow.
-
----
+- Keep the **whole board visible and uncovered**.
+- Use the **main display**; only the primary screen is captured.
+- Big clear board, no heavy arrows on it.
+- New board style? Start a new game.
+- Play **10+0 or slower**. Bullet defeats the pacing.
+- If the log says `slow tick`, raise `--interval` to 300.
+- On mobile, mirror the phone to the computer (`scrcpy` on Android, QuickTime or an AirPlay receiver on iOS) and run it on the mirror.
 
 ## Troubleshooting
 
-| Problem | Likely cause and fix |
+| Problem | Fix |
 | --- | --- |
-| Nothing happens and the terminal says `Looking for a chess board on screen...` | The board is hidden, too small, or on a secondary display. Bring it to the main screen. Also check the Screen Recording permission. |
-| `Waiting for a new game - I follow games from the starting position` | You started mid-game with an unknown board style. Start a new game. |
-| `Lost track of the game - start a new game...` | The board moved, was covered, or a move couldn't be explained. Start a new game. |
-| Label says `Can't read board` | The position it read isn't legal chess, usually because the window moved or the style changed. It looks for the board again automatically. |
-| `Stockfish not found` | Run `brew install stockfish`, or pass `--engine /path/to/stockfish`. |
-| Suggestions never appear but moves are detected | It may be the opponent's turn, or `--color` is set to the wrong side. Try `--color both`. |
-| Everything looks wrong after changing windows | Keep the chess window in one place while playing. If you made it skewed, re-run `calibrate.py`. |
-
----
+| `Looking for a chess board on screen...` forever | Board hidden, too small, or on a second display. Check Screen Recording permission |
+| Preview shows the wrong area | Something covers the board. Uncover it, press Stop, then Start |
+| Frames land on the wrong squares | A misread got accepted. Press Stop then Start to re-read the live position |
+| `Waiting for a new game...` | Started mid-game with an unknown style. Start a new game |
+| `Lost track of the game...` | Board moved or covered. Start a new game |
+| `Can't read board` | Position wasn't legal chess — usually a moved window. It re-finds the board |
+| Stockfish not found | `winget install Stockfish` / `brew install stockfish`, or use the Stockfish... button |
+| Moves detected but no suggestions | Opponent's turn, or wrong side. Set Side to `both` |
 
 ## Limitations
 
-- Promotions are assumed to be **queens**. An under-promotion will put the tracker out of step.
-- Only the **primary display** is used.
-- Joining a game in progress needs a previously learned piece style.
-- Developed on macOS. The click-through overlay and screen permissions are macOS-specific in places.
-- It reads a standard 8x8 board with standard piece placement (no chess variants).
-
----
+- Promotions assumed to be **queens**; an under-promotion desyncs the tracker.
+- Only the **primary display**.
+- Joining mid-game needs a previously learned style.
+- No opponent-clock reading, so pacing is blind to your remaining time.
+- Standard 8x8 board, no variants.
 
 ## Project structure
 
 ```
-main.py            the assistant: capture loop, game tracking, Stockfish, overlay
-chessvision.py     vision helpers: board finding, square reading, style learning
-calibrate.py       optional manual board picker for skewed/rotated boards
-requirements.txt   Python dependencies
-themes/            created automatically: saved board/piece styles
-calibration.npz    created only if you run calibrate.py
+main.py                       control window, capture loop, tracking, engine, overlay
+humanizer.py                  dumbness, pacing, opening book
+chessvision.py                board finding, square reading, style learning
+calibrate.py                  optional manual picker for skewed boards
+Start Chess Assistant.bat     Windows launcher
+Start Chess Assistant.sh      macOS/Linux launcher
+requirements.txt              dependencies
+themes/                       created automatically: learned styles
+calibration.npz               created only by calibrate.py
 ```
-
----
 
 ## Credits
 
-Built with [Stockfish](https://stockfishchess.org/), [python-chess](https://python-chess.readthedocs.io/), [OpenCV](https://opencv.org/), [mss](https://python-mss.readthedocs.io/), [PySide6](https://doc.qt.io/qtforpython-6/) and NumPy. Stockfish is a separate program under its own licence and is not distributed with this project.
+Built with [Stockfish](https://stockfishchess.org/), [python-chess](https://python-chess.readthedocs.io/), [OpenCV](https://opencv.org/), [mss](https://python-mss.readthedocs.io/), [PySide6](https://doc.qt.io/qtforpython-6/) and NumPy. Stockfish is a separate program under its own licence and is not distributed here.
 
 ## Author
 
-Made by [hack3rzboyzo-svg](https://github.com/hack3rzboyzo-svg).
+[hack3rzboyzo-svg](https://github.com/hack3rzboyzo-svg)
 
 ## License
 
-Copyright (C) 2026 hack3rzboyzo-svg
-
-This project is free software, released under the **GNU General Public License v3.0**. See the [LICENSE](LICENSE) file for the full text. In short: you can use, study, change and share it, but if you share a modified version it must stay open source under the same license.
-
-It uses [python-chess](https://python-chess.readthedocs.io/), which is also GPL-3.0 licensed, and that is why this project uses the GPL too.
+GPL-3.0. See [LICENSE](LICENSE). It uses [python-chess](https://python-chess.readthedocs.io/), also GPL-3.0, which is why this project is GPL too.
