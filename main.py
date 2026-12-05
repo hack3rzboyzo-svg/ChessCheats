@@ -1,18 +1,27 @@
 """
 main.py - watches your chess board, asks Stockfish for the best move, and highlights it.
 
-Usage:
-  python main.py                # works for white AND black: it detects which side is at the
-                                # bottom of the board and suggests moves for that side
-  python main.py --color both   # show the best move for whoever is to move
-  (--color white|black, --flip, --no-flip exist only to override the auto-detection)
+Starts a control window: pick a speed, drag the dumbness slider, press Start. The overlay
+draws a BLUE frame on the square to move FROM and a GREEN frame on the square to move TO,
+plus a small label above the board (move + evaluation). Frames sit on square edges only, so
+they never get mistaken for pieces.
 
-The overlay draws a BLUE frame on the square to move FROM and a GREEN frame on the
-square to move TO, plus a small label above the board (move + evaluation).
-Frames are drawn on the square edges only, so they never get mistaken for pieces.
+The TO square stays GREY with a countdown until it is time to move, then turns green and
+pulses - that is what keeps the timing from looking like a machine.
+
+Dumbness (0-10) is how sloppy the moves look. It is clamped automatically when the position
+gets sharp, so a dumb move is only ever a *safe* dumb move.
+
+Full power runs the engine flat out (all cores, big hash, deep search, dumbness 0) and puts a
+red warning on the overlay and in the window: full power means near-100% accuracy, which is
+the setting most likely to get an account accuracy-banned.
+
+Headless: python main.py --nogui
 """
 import argparse
+import math
 import os
+import random
 import shutil
 import signal
 import sys
@@ -23,9 +32,11 @@ import chess.engine
 import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
+                               QLabel, QPushButton, QSlider, QTextEdit, QVBoxLayout, QWidget)
 
+import humanizer
 from chessvision import (DIFF_THRESH, SQ, START_OCC, START_POSITION, START_UNION, read_tones, board_colors, classify_square,
                          display_to_square, find_board_generic, grab_region, grid_homography,
                          learn_params, learn_theme, load_calibration, load_themes, looks_flipped,
@@ -33,14 +44,16 @@ from chessvision import (DIFF_THRESH, SQ, START_OCC, START_POSITION, START_UNION
                          split_squares, theme_from_calibration)
 
 MARGIN_TOP = 36        # px above the board reserved for the text label
+MARGIN_WARN = 64       # ...and for the label plus the full-power warning
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 THEME_DIR = os.path.join(SCRIPT_DIR, "themes")   # board/piece styles the script has learned
 RESYNC_TICKS = 6       # still frames before giving up on move-tracking and re-reading from scratch
+PREVIEW = 200          # px size of the board preview thumbnail
 
 
 # ----------------------------------------------------------------------------- overlay
 class Overlay(QWidget):
-    def __init__(self, region, quad, flip):
+    def __init__(self, region, quad, flip, hide_to=False):
         super().__init__()
         W = Qt.WindowType
         self.setWindowFlags(W.FramelessWindowHint | W.WindowStaysOnTopHint | W.Tool
@@ -49,17 +62,27 @@ class Overlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.flip = flip
+        self.hide_to = hide_to
         self.frm = self.to = None
         self.text = ""
+        self.deadline = self.started = None
+        self.critical = False
+        self.warn = False
+        self.margin = MARGIN_TOP
+        self._region = self._quad = None
+        self._clock = QTimer(self)
+        self._clock.timeout.connect(self._tick_clock)
+        self._clock.start(100)
         self.set_region(region, quad)
 
     def set_region(self, region, quad):
         """(Re)position the overlay over the board - called again if the board is found elsewhere."""
+        self._region, self._quad = region, quad
         left, top, w, h = region
-        self.setGeometry(left, top - MARGIN_TOP, w, h + MARGIN_TOP)
+        self.setGeometry(left, top - self.margin, w, h + self.margin)
         if quad is None:
             quad = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
-        q = np.float32(quad) + np.float32([0, MARGIN_TOP])   # corners in this widget's coordinates
+        q = np.float32(quad) + np.float32([0, self.margin])   # corners in this widget's coordinates
         self.H = grid_homography(q)                          # board grid units -> widget points
         self.cell = float(cv2.contourArea(q.reshape(-1, 1, 2))) ** 0.5 / 8
         self.update()
@@ -68,9 +91,33 @@ class Overlay(QWidget):
         self.flip = flip
         self.update()
 
+    def set_warn(self, on):
+        """Show the full-power ban warning strip, and make room for it."""
+        if on == self.warn:
+            return
+        self.warn = on
+        self.margin = MARGIN_WARN if on else MARGIN_TOP
+        if self._region is not None:
+            self.set_region(self._region, self._quad)
+        self.update()
+
+    def _tick_clock(self):
+        if self.deadline is not None:
+            self.update()
+
     def set_state(self, text, frm=None, to=None):
         self.text, self.frm, self.to = text, frm, to
+        self.deadline = self.started = None
         self.update()
+
+    def set_plan(self, text, frm, to, seconds, critical):
+        now = time.time()
+        self.text, self.frm, self.to = text, frm, to
+        self.started, self.deadline, self.critical = now, now + seconds, critical
+        self.update()
+
+    def clear_plan(self):
+        self.set_state("")
 
     def _square_poly(self, sq, inset):
         """Polygon (widget coords) for a square, shrunk by `inset` grid units. Follows the
@@ -89,27 +136,72 @@ class Overlay(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         t = max(2.0, self.cell * 0.05)                    # frame thickness (points)
         inset = (t / 2) / self.cell                       # so the stroke hugs the square edge
-        for sq, colour in ((self.frm, QColor(0, 170, 255)), (self.to, QColor(0, 230, 100))):
-            if sq is None:
-                continue
-            pen = QPen(colour)
+
+        ready, left, frac = True, 0.0, 0.0
+        if self.deadline is not None:
+            left = self.deadline - time.time()
+            ready = left <= 0
+            total = max(0.05, self.deadline - self.started)
+            frac = max(0.0, min(1.0, 1.0 - left / total))
+
+        if self.frm is not None:                          # FROM square: always shown, always blue
+            pen = QPen(QColor(0, 170, 255))
             pen.setWidthF(t)
             pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
             p.setPen(pen)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPolygon(self._square_poly(sq, inset))
+            p.drawPolygon(self._square_poly(self.frm, inset))
+
+        if self.to is not None and not (self.hide_to and not ready):
+            if ready:                                     # TO square: grey until it is time to move
+                pulse = 1.0 + 0.55 * abs(math.sin(time.time() * 4.5))
+                pen = QPen(QColor(0, 235, 110))
+                pen.setWidthF(t * (1.9 if self.critical else 1.0) * pulse)
+            else:
+                pen = QPen(QColor(155, 155, 155))
+                pen.setWidthF(t)
+            pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolygon(self._square_poly(self.to, inset))
+
+        if self.deadline is not None:                     # think-time bar
+            bar = QRectF(0, self.margin - 4, self.width(), 3)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(60, 60, 60, 200))
+            p.drawRect(bar)
+            p.setBrush(QColor(0, 235, 110) if ready else QColor(0, 170, 255))
+            p.drawRect(QRectF(bar.left(), bar.top(), bar.width() * frac, bar.height()))
+
         if self.text:
+            label = self.text
+            if self.deadline is not None:
+                label = f"{self.text}   PLAY" if ready else f"{self.text}   wait {left:.1f}s"
             font = QFont()
             font.setPointSize(15)
             font.setBold(True)
             p.setFont(font)
-            width = p.fontMetrics().horizontalAdvance(self.text) + 24
+            width = p.fontMetrics().horizontalAdvance(label) + 24
             pill = QRectF(0, 2, width, 30)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(20, 20, 20, 210))
             p.drawRoundedRect(pill, 8, 8)
             p.setPen(QColor(255, 255, 255))
-            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, self.text)
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, label)
+
+        if self.warn:                                     # full power = ban risk
+            wf = QFont()
+            wf.setPointSize(11)
+            wf.setBold(True)
+            p.setFont(wf)
+            wt = "FULL POWER - high accuracy, ban risk"
+            ww = p.fontMetrics().horizontalAdvance(wt) + 20
+            wp = QRectF(0, 34 if self.text else 2, ww, 22)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(190, 45, 45, 225))
+            p.drawRoundedRect(wp, 6, 6)
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(wp, Qt.AlignmentFlag.AlignCenter, wt)
 
 
 # ----------------------------------------------------------------------- board helpers
@@ -232,8 +324,11 @@ def plies_to(board, target):
 
 # ---------------------------------------------------------------------------- assistant
 class Assistant:
-    def __init__(self, args, calib, overlay, engine):
+    def __init__(self, args, calib, overlay, engine, log=None, on_frame=None):
         self.args, self.overlay, self.engine = args, overlay, engine
+        self.log = log or print
+        self.on_frame = on_frame
+        self.band = humanizer.SPEEDS[args.speed]
         self.flip = args.flip
         self.themes = load_themes(THEME_DIR)            # styles learned in earlier sessions
         self.theme, self.region, self.quad = None, None, None
@@ -255,6 +350,8 @@ class Assistant:
         self.prev_small, self.static, self.moving = None, 0, 0
         self.pending, self.bad, self.last_reloc = None, 0, 0.0
         self.said_where = False
+        self.rng = random.Random()
+        self.book = humanizer.Book(self.rng)
 
     @property
     def me(self):
@@ -270,8 +367,16 @@ class Assistant:
             self.locate()
             return
         img = grab_region(self.sct, self.region, self.quad)
-        small = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (64, 64), interpolation=cv2.INTER_AREA)
-        if self.prev_small is not None and np.count_nonzero(cv2.absdiff(small, self.prev_small) > 12) < 5:
+        if self.on_frame is not None:
+            self.on_frame(img)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        # compare only square interiors: the overlay frames sit on the edges, so this keeps the
+        # still-frame detector from being fooled by the pulsing countdown
+        small = np.ascontiguousarray(
+            cv2.resize(gray, (64, 64), interpolation=cv2.INTER_AREA)
+            .reshape(8, 8, 8, 8)[:, :, 1:7, 1:7].reshape(48, 48))
+        if self.prev_small is not None and \
+                np.count_nonzero(np.abs(small.astype(np.int16) - self.prev_small) > 12) < 5:
             self.static += 1                    # screen identical to the last check
         else:
             self.static, self.moving, self.pending = 0, self.moving + 1, None
@@ -319,14 +424,15 @@ class Assistant:
         self.game = chess.Board()
         self.hist = [self.game.occupied]
         self.mode, self.lost, self.base = "track", 0, None
+        self.book.reset()
         self.last_status = None
         side = {chess.WHITE: "White", chess.BLACK: "Black", None: "both sides"}[self.me]
-        print(f"Tracking this game from the starting position - suggestions for {side}.")
+        self.log(f"Tracking this game from the starting position - suggestions for {side}.")
         if img is not None and len(self.themes) < 6 and not self.known_style(img):   # keep shapes for joining mid-game later
             try:
                 theme, _ = learn_theme(img)
                 if theme is not None:
-                    print(f"Also saved this board style ({save_theme(theme, THEME_DIR)}).")
+                    self.log(f"Also saved this board style ({save_theme(theme, THEME_DIR)}).")
                     self.themes.append(theme)
             except Exception:
                 pass
@@ -405,7 +511,7 @@ class Assistant:
                     self.game.pop()
                 del self.hist[k + 1:]
                 self.lost = 0
-                print("  (move taken back)")
+                self.log("  (move taken back)")
                 self.suggest()
                 return
         moves = self.find_moves(union, tones, p["cut"])
@@ -415,7 +521,7 @@ class Assistant:
                 sans.append(self.game.san(mv))
                 self.game.push(mv)
                 self.hist.append(self.game.occupied)
-            print("  moves:", " ".join(sans))
+            self.log("  moves: " + " ".join(sans))
             self.lost = 0
             self.suggest()
             return
@@ -455,7 +561,8 @@ class Assistant:
             return
         hl = read_highlights(img, self.light, self.dark, self.flip)
         if self.args.debug:
-            print("  last-move highlight:", ", ".join(sorted(chess.square_name(s) for s in hl)) or "none")
+            self.log("  last-move highlight: " +
+                     (", ".join(sorted(chess.square_name(s) for s in hl)) or "none"))
         if not any(build_board(pieces, t, set()).is_valid() for t in (True, False)):
             self.note_bad()                     # reads fine square by square but is not legal chess
         else:
@@ -490,7 +597,7 @@ class Assistant:
     def waiting(self, text):
         if text != self.last_status:
             self.last_status = text
-            print(text)
+            self.log(text)
         self.overlay.set_state(text)
 
     def pick_theme(self, img):
@@ -531,7 +638,7 @@ class Assistant:
             self.apply_region(region)
             self.last_status = None
             self.overlay.set_state("")
-            print(f"Board found at {region}.")
+            self.log(f"Board found at {region}.")
         img = grab_region(self.sct, region, None)
         theme = self.pick_theme(img)                           # saved piece shapes, for joining mid-game
         if theme is not None and theme is not self.theme:
@@ -564,16 +671,15 @@ class Assistant:
         left, top, w, h = self.region
         raw = np.array(self.sct.grab({"left": left, "top": top, "width": w, "height": h}))[:, :, :3]
         cv2.imwrite("debug_capture.png", raw)
-        print("Can't read squares:", ", ".join(bad))
+        self.log("Can't read squares: " + ", ".join(bad))
         if len(bad) >= 8:
-            print("  -> That many bad squares usually means something other than your board is in the")
-            print("     capture box (another tab, a window on top, or the board moved). Make sure the")
-            print("     chess board is visible, uncovered, and in the same place as when you calibrated.")
+            self.log("  -> That many bad squares usually means something other than your board is in the")
+            self.log("     capture box (another tab, a window on top, or the board moved). Make sure the")
+            self.log("     chess board is visible, uncovered, and in the same place as when you calibrated.")
         if not self.said_where:
             self.said_where = True
-            print(f"  Saved debug_board.png (flattened board, red = unreadable) and "
-                  f"debug_capture.png (raw capture of your region) in: {os.getcwd()}")
-            print(f"  Capture box (points): {self.region}   raw image size (px): {raw.shape[1]}x{raw.shape[0]}")
+            self.log(f"  Saved debug_board.png and debug_capture.png in: {os.getcwd()}")
+            self.log(f"  Capture box (points): {self.region}   raw image size (px): {raw.shape[1]}x{raw.shape[0]}")
 
     def advance(self, pieces, hl):
         """Explain the new position as 1-2 legal moves from the last known one."""
@@ -606,12 +712,13 @@ class Assistant:
             self.overlay.set_flip(self.flip)
             pieces = pieces[::-1]                         # rotate 180 degrees: square s -> 63 - s
             hl = {63 - s for s in hl}
-            print("Board orientation:", "BLACK at the bottom" if self.flip else "WHITE at the bottom")
+            self.log("Board orientation: " + ("BLACK at the bottom" if self.flip else "WHITE at the bottom"))
         self.base = pieces
         cands = last_move_candidates(pieces, hl)
         ht = turn_from_candidates(pieces, cands)
         if pieces == START_POSITION:
             self.turn = chess.WHITE
+            self.book.reset()
         elif ht is not None:
             self.turn = ht
         else:
@@ -627,69 +734,335 @@ class Assistant:
 
     def suggest(self):
         board = self.current_board()
-        print(board.fen())
+        self.log(board.fen())
         if not board.is_valid():
             self.overlay.set_state("Can't read board")
-            print("  -> That isn't a legal chess position, so the board was misread. I'll look for the board")
-            print("     again; if you changed the board/piece style, start a new game and I'll learn it.")
+            self.log("  -> That isn't a legal chess position, so the board was misread. I'll look for the board")
+            self.log("     again; if you changed the board/piece style, start a new game and I'll learn it.")
         elif board.is_game_over():
             self.overlay.set_state("Game over")
         elif self.me is not None and board.turn != self.me:
             self.overlay.set_state("Opponent's move...")
         else:
-            info = self.engine.analyse(board, chess.engine.Limit(time=self.args.time))
-            move = info["pv"][0]
-            sc = info["score"].pov(board.turn)
-            if sc.is_mate():
-                m = sc.mate()
-                ev = f"mate in {m}" if m > 0 else f"mated in {-m}"
-            else:
-                ev = f"{sc.score() / 100:+.2f}"
+            self.overlay.set_state("")                    # drop the previous move's frames
+            move = self.book.peek(board)
+            if move is not None:                          # book: quick, and different every game
+                text = board.san(move)
+                lo, hi = self.band
+                secs = lo if lo == hi else self.rng.uniform(lo, max(lo + 0.4, lo * 1.8))
+                self.log("  book: " + text)
+                self.overlay.set_plan(text, move.from_square, move.to_square, secs, False)
+                return
+            rough = humanizer.think_seconds(board, self.band, self.rng)
+            budget = max(0.3, min(self.args.time, rough * 0.7))
+            move, ev, critical = humanizer.pick(self.engine, board, self.args.dumbness, self.rng, budget)
+            secs = humanizer.think_seconds(board, self.band, self.rng, move, critical)
             text = f"{board.san(move)}   {ev}"
-            print("  best:", text)
-            self.overlay.set_state(text, move.from_square, move.to_square)
+            self.log("  best: " + text + f" ({secs:.1f}s{', critical' if critical else ''})")
+            self.overlay.set_plan(text, move.from_square, move.to_square, secs, critical)
+
+
+# ------------------------------------------------------------------------- control panel
+class ControlPanel(QWidget):
+    def __init__(self, args, calib):
+        super().__init__()
+        self.args, self.calib = args, calib
+        self.assistant = self.overlay = self.engine = self.timer = None
+        self._last_frame = 0.0
+        self.setWindowTitle("Chess Screen Assistant")
+        self.setMinimumWidth(440)
+
+        # --- speed
+        self.speed = QComboBox()
+        for key, desc in humanizer.SPEED_LABELS:
+            self.speed.addItem(f"{key} - {desc}", key)
+        self.speed.setCurrentIndex(max(0, self.speed.findData(args.speed)))
+
+        # --- dumbness
+        self.dumb = QSlider(Qt.Orientation.Horizontal)
+        self.dumb.setRange(0, 10)
+        self.dumb.setValue(args.dumbness)
+        self.dumb.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.dumb.setTickInterval(1)
+        self.dumb_val = QLabel()
+        self.dumb. valueChanged.connect(self.update_dumb_label)
+
+        # --- full power
+        self.full = QCheckBox("Full power - all cores, deep search")
+        self.full.toggled.connect(self.on_full)
+        self.warn = QLabel("FULL POWER: near-100% accuracy, ban risk")
+        self.warn.setStyleSheet("background:#be2d2d;color:white;font-weight:bold;padding:5px;border-radius:4px")
+        self.warn.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.warn.setVisible(False)
+
+        # --- other options
+        self.color = QComboBox()
+        for c in ("auto", "white", "black", "both"):
+            self.color.addItem(c, c)
+        self.hide = QCheckBox("Hide the move until it is time")
+        self.debug = QCheckBox("Debug output")
+        self.debug.setChecked(args.debug)
+
+        # --- preview
+        self.preview = QLabel("board preview")
+        self.preview.setFixedSize(PREVIEW, PREVIEW)
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setStyleSheet("border:1px solid #555;color:#888")
+
+        # --- buttons
+        self.start_btn = QPushButton("Start")
+        self.start_btn.clicked.connect(self.start)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.clicked.connect(self.stop)
+        self.stop_btn.setEnabled(False)
+        self.browse = QPushButton("Stockfish...")
+        self.browse.clicked.connect(self.browse_engine)
+
+        # --- status + log
+        self.status = QLabel("Idle")
+        self.status.setStyleSheet("font-weight:bold")
+        self.logbox = QTextEdit()
+        self.logbox.setReadOnly(True)
+        self.logbox.setMinimumHeight(180)
+
+        # --- layout
+        top = QVBoxLayout()
+        top.addWidget(QLabel("Speed"))
+        top.addWidget(self.speed)
+        top.addWidget(self.full)
+        top.addWidget(self.warn)
+        dumbrow = QHBoxLayout()
+        dumbrow.addWidget(QLabel("Dumbness"))
+        dumbrow.addWidget(self.dumb, 1)
+        dumbrow.addWidget(self.dumb_val)
+        top.addLayout(dumbrow)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Side"))
+        row.addWidget(self.color, 1)
+        top.addLayout(row)
+        top.addWidget(self.hide)
+        top.addWidget(self.debug)
+        side = QVBoxLayout()
+        side.addWidget(self.preview)
+        side.addWidget(self.browse)
+        mid = QHBoxLayout()
+        mid.addLayout(top, 1)
+        mid.addLayout(side)
+        btns = QHBoxLayout()
+        btns.addWidget(self.start_btn)
+        btns.addWidget(self.stop_btn)
+
+        box = QGroupBox("Settings")
+        box.setLayout(mid)
+        root = QVBoxLayout(self)
+        root.addWidget(box)
+        root.addLayout(btns)
+        root.addWidget(self.status)
+        root.addWidget(self.logbox, 1)
+
+        self.update_dumb_label()
+        self.on_full(self.speed.currentData() == "fullpower")
+
+    def update_dumb_label(self):
+        n = self.dumb.value()
+        desc = dict(humanizer.DUMB_LABELS).get(n, "")
+        self.dumb_val.setText(f"{n} - {desc}" if desc else str(n))
+
+    def on_full(self, on):
+        if on and self.speed.currentData() != "fullpower":
+            self.speed.setCurrentIndex(self.speed.findData("fullpower"))
+        if on:
+            self.dumb.setValue(0)
+        self.dumb.setEnabled(not on)
+        self.warn.setVisible(on)
+
+    def log(self, text):
+        self.logbox.append(text)
+        self.status.setText(text.strip()[:90])
+
+    def frame(self, img):
+        now = time.time()
+        if now - self._last_frame < 0.2:
+            return
+        self._last_frame = now
+        rgb = cv2.cvtColor(cv2.resize(img, (PREVIEW, PREVIEW)), cv2.COLOR_BGR2RGB)
+        self.preview.setPixmap(QPixmap.fromImage(
+            QImage(rgb.data, PREVIEW, PREVIEW, 3 * PREVIEW, QImage.Format.Format_RGB888).copy()))
+
+    def browse_engine(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Locate Stockfish")
+        if path:
+            self.args.engine = path
+            self.log(f"Engine: {path}")
+
+    def start(self):
+        exe = find_stockfish(self.args.engine)
+        if exe is None:
+            self.log("Stockfish not found. Install it, or use the Stockfish... button to point at the binary.")
+            return
+        a = argparse.Namespace(**vars(self.args))
+        a.speed = self.speed.currentData()
+        a.dumbness = 0 if a.speed == "fullpower" else self.dumb.value()
+        a.fullpower = a.speed == "fullpower"
+        a.color = self.color.currentData()
+        a.hide_until_ready = self.hide.isChecked()
+        a.debug = self.debug.isChecked()
+        if a.fullpower:
+            a.time = max(a.time, 5.0)
+
+        try:
+            self.engine = chess.engine.SimpleEngine.popen_uci(exe)
+        except Exception as e:
+            self.log(f"Could not start Stockfish: {e}")
+            self.engine = None
+            return
+        try:
+            if a.fullpower:
+                self.engine.configure({"Threads": os.cpu_count() or 2, "Hash": 2048})
+            else:
+                self.engine.configure({"Threads": max(1, (os.cpu_count() or 2) // 2), "Hash": 256})
+        except chess.engine.EngineError:
+            pass
+
+        self.overlay = Overlay(self.calib["region"] if self.calib else [0, 0, 200, 200],
+                               self.calib["quad"] if self.calib else None, a.flip, a.hide_until_ready)
+        self.overlay.set_warn(a.fullpower)
+        self.overlay.show()
+        self.assistant = Assistant(a, self.calib, self.overlay, self.engine, self.log, self.frame)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.assistant.tick)
+        self.timer.start(a.interval)
+
+        self.start_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        for w in (self.speed, self.dumb, self.full, self.color, self.hide):
+            w.setEnabled(False)
+        self.log(f"Started: speed {a.speed}, dumbness {a.dumbness}. Start a new game so the starting")
+        self.log("position is on screen. Wait for the frame to turn green before you move.")
+
+    def stop(self):
+        if self.timer is not None:
+            self.timer.stop()
+            self.timer = None
+        if self.overlay is not None:
+            self.overlay.close()
+            self.overlay = None
+        self.assistant = None
+        if self.engine is not None:
+            try:
+                self.engine.quit()
+            except Exception:
+                pass
+            self.engine = None
+        self.start_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        for w in (self.speed, self.dumb, self.color, self.hide):
+            w.setEnabled(True)
+        self.full.setEnabled(True)
+        self.dumb.setEnabled(self.speed.currentData() != "fullpower")
+        self.log("Stopped.")
+
+    def closeEvent(self, _):
+        self.stop()
 
 
 # ---------------------------------------------------------------------------------- main
 def find_stockfish(explicit):
-    for cand in (explicit, shutil.which("stockfish"),
-                 "/opt/homebrew/bin/stockfish", "/usr/local/bin/stockfish"):
+    """First usable Stockfish path, or None."""
+    cands = [explicit, shutil.which("stockfish"),
+             "/opt/homebrew/bin/stockfish", "/usr/local/bin/stockfish",
+             "/usr/bin/stockfish", "/usr/games/stockfish",
+             r"C:\Program Files\Stockfish\stockfish.exe",
+             r"C:\Program Files (x86)\Stockfish\stockfish.exe"]
+    for cand in cands:
         if cand and os.path.exists(cand):
             return cand
-    sys.exit("Stockfish not found. Install it (brew install stockfish) or pass --engine /path/to/stockfish")
+    return None
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--color", choices=["auto", "white", "black", "both"], default="auto",
-                    help="which side you play. auto = whoever is at the bottom of the board "
-                         "(default); both = suggest for whoever is to move")
-    ap.add_argument("--flip", action="store_true", help="force: board is displayed with black at the bottom")
-    ap.add_argument("--no-flip", action="store_true", help="force: board is displayed with white at the bottom")
-    ap.add_argument("--engine", help="path to the stockfish binary")
-    ap.add_argument("--castling", default="auto",
-                    help="castling rights when you start mid-game. auto = assume allowed if king and rook "
-                         "are on their home squares (can be wrong); '-' = none; or letters like Kq")
-    ap.add_argument("--time", type=float, default=0.25, help="seconds Stockfish thinks per move")
-    ap.add_argument("--interval", type=int, default=200, help="milliseconds between screen checks")
-    ap.add_argument("--calibration", default="calibration.npz", help="optional, from calibrate.py")
-    ap.add_argument("--debug", action="store_true", help="explain why the board can't be read")
-    args = ap.parse_args()
+def ask_menu(speed=None, dumbness=None):
+    """Headless fallback: ask for speed and dumbness. Enter takes the default."""
+    print()
+    print("  How fast should it move?")
+    for i, (key, desc) in enumerate(humanizer.SPEED_LABELS, 1):
+        print(f"   {'*' if key == (speed or 'normal') else ' '} {i}) {key:<9} {desc}")
+    while True:
+        try:
+            raw = input(f"  choose 1-{len(humanizer.SPEED_LABELS)} [Enter = normal]: ").strip()
+        except EOFError:
+            raw = ""
+        if not raw:
+            speed = speed or "normal"
+            break
+        if raw.isdigit() and 1 <= int(raw) <= len(humanizer.SPEED_LABELS):
+            speed = humanizer.SPEED_LABELS[int(raw) - 1][0]
+            break
+        print("  Type one of the numbers above.")
 
-    calib = None                                    # optional: only used if you ran calibrate.py
+    print()
+    print("  How dumb should the moves look?  (it keeps winning either way)")
+    for n, desc in humanizer.DUMB_LABELS:
+        print(f"   {n:>2}) {desc}")
+    while True:
+        try:
+            raw = input("  0-10 [Enter = 6]: ").strip()
+        except EOFError:
+            raw = ""
+        if not raw:
+            dumbness = 6 if dumbness is None else dumbness
+            break
+        if raw.isdigit() and 0 <= int(raw) <= 10:
+            dumbness = int(raw)
+            break
+        print("  Type a number from 0 to 10.")
+
+    print()
+    print(f"  -> speed {speed}, dumbness {dumbness}.")
+    return speed, dumbness
+
+
+def load_calib(args):
     for path in (args.calibration, os.path.join(SCRIPT_DIR, "calibration.npz")):
         if os.path.exists(path):
-            calib = load_calibration(path)
-            break
+            return load_calibration(path)
+    return None
 
-    engine = chess.engine.SimpleEngine.popen_uci(find_stockfish(args.engine))
+
+def run_headless(args):
+    if args.profile:
+        args.dumbness = humanizer.PROFILE_DUMB[args.profile]
+    if args.instant:
+        args.speed = "instant"
+    if args.fullpower:
+        args.speed = "fullpower"
+    if args.menu or (not args.no_menu and args.speed is None and args.dumbness is None):
+        args.speed, args.dumbness = ask_menu(args.speed, args.dumbness)
+    if args.speed == "fullpower":
+        args.fullpower = True
+        if args.dumbness is None:
+            args.dumbness = 0
+    args.speed = args.speed or "normal"
+    args.dumbness = 6 if args.dumbness is None else args.dumbness
+
+    exe = find_stockfish(args.engine)
+    if exe is None:
+        sys.exit("Stockfish not found. Install it (brew install stockfish) or pass --engine /path/to/stockfish")
+    calib = load_calib(args)
+
+    engine = chess.engine.SimpleEngine.popen_uci(exe)
     try:
-        engine.configure({"Threads": max(1, (os.cpu_count() or 2) // 2), "Hash": 256})
+        if args.fullpower:
+            engine.configure({"Threads": os.cpu_count() or 2, "Hash": 2048})
+            args.time = max(args.time, 5.0)
+        else:
+            engine.configure({"Threads": max(1, (os.cpu_count() or 2) // 2), "Hash": 256})
     except chess.engine.EngineError:
         pass
 
     app = QApplication(sys.argv)
-    overlay = Overlay(calib["region"] if calib else [0, 0, 200, 200], calib["quad"] if calib else None, args.flip)
+    overlay = Overlay(calib["region"] if calib else [0, 0, 200, 200], calib["quad"] if calib else None,
+                      args.flip, args.hide_until_ready)
+    overlay.set_warn(args.fullpower)
     overlay.show()
     assistant = Assistant(args, calib, overlay, engine)
     if not assistant.locate() and assistant.region is None:
@@ -700,9 +1073,57 @@ def main():
     timer.start(args.interval)
 
     app.aboutToQuit.connect(engine.quit)
-    signal.signal(signal.SIGINT, signal.SIG_DFL)      # Ctrl+C in the terminal quits
-    print("Running. Start a new game (or have the starting position on screen) so I can follow it.")
-    print("Press Ctrl+C in this terminal to stop.")
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    print(f"Running: speed {args.speed}, dumbness {args.dumbness}.")
+    if args.fullpower:
+        print("\n  !! FULL POWER !! all cores, 2 GB hash, dumbness 0 - accuracy bans likeliest here.\n")
+    print("Wait for the frame to turn green before you move. Ctrl+C to stop.")
+    sys.exit(app.exec())
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--nogui", action="store_true", help="no control window, terminal menu instead")
+    ap.add_argument("--color", choices=["auto", "white", "black", "both"], default="auto",
+                    help="which side you play. auto = whoever is at the bottom of the board")
+    ap.add_argument("--flip", action="store_true", help="force: board is displayed with black at the bottom")
+    ap.add_argument("--no-flip", action="store_true", help="force: board is displayed with white at the bottom")
+    ap.add_argument("--engine", help="path to the stockfish binary")
+    ap.add_argument("--castling", default="auto",
+                    help="castling rights when you start mid-game. auto, '-', or letters like Kq")
+    ap.add_argument("--time", type=float, default=0.5, help="seconds Stockfish thinks per move")
+    ap.add_argument("--speed", choices=list(humanizer.SPEEDS),
+                    help="instant / fast / normal / slow / fullpower")
+    ap.add_argument("--dumbness", type=int, choices=range(11), metavar="0-10",
+                    help="how sloppy the moves look. 0 = engine, 10 = beginner")
+    ap.add_argument("--fullpower", action="store_true",
+                    help="all cores, big hash, deep search, dumbness 0. Most detectable")
+    ap.add_argument("--profile", choices=list(humanizer.PROFILE_DUMB),
+                    help="shortcut: max=0, stealth=3, human=5, club=7")
+    ap.add_argument("--instant", action="store_true", help="same as --speed instant")
+    ap.add_argument("--menu", action="store_true", help="show the terminal menu in --nogui mode")
+    ap.add_argument("--no-menu", action="store_true", help="never show the terminal menu")
+    ap.add_argument("--hide-until-ready", action="store_true",
+                    help="only show the destination square once it is time to move")
+    ap.add_argument("--interval", type=int, default=200, help="milliseconds between screen checks")
+    ap.add_argument("--calibration", default="calibration.npz", help="optional, from calibrate.py")
+    ap.add_argument("--debug", action="store_true", help="explain why the board can't be read")
+    args = ap.parse_args()
+
+    if args.nogui:
+        run_headless(args)
+        return
+
+    if args.profile:
+        args.dumbness = humanizer.PROFILE_DUMB[args.profile]
+    if args.instant:
+        args.speed = "instant"
+    args.speed = args.speed or "normal"
+    args.dumbness = 6 if args.dumbness is None else args.dumbness
+
+    app = QApplication(sys.argv)
+    panel = ControlPanel(args, load_calib(args))
+    panel.show()
     sys.exit(app.exec())
 
 
