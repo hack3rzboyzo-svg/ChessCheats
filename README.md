@@ -47,6 +47,7 @@ This tool addresses all five. Dumbness controls the first three and the fourth; 
 - **Opening book** with eight mainlines so games differ.
 - **Full power** for maximum strength, with a red ban warning in the window and on the overlay.
 - **Click-through overlay**, so it never blocks your mouse.
+  
 ![Docs/banned.jpg](Docs/menu.png)
 
 ## How it works
@@ -124,7 +125,6 @@ python3 -m pip install --user --break-system-packages -r requirements.txt
 2. Pick a speed. Keep dumbness at 6 unless you know better. Press **Start**.
 3. **Start a new game** so the starting position is on screen. The log shows:
    
-   ![Docs/banned.jpg](Docs/menu.png)
 
 ```
 Board found at [224, 157, 750, 750].
@@ -132,6 +132,8 @@ Tracking this game from the starting position - suggestions for White.
 ```
 
 4. Play. The destination square turns green when it is time to move. Press **Stop** when done.
+
+      ![Docs/banned.jpg](Docs/overlay.png)
 
 The preview thumbnail shows exactly what the tool sees. If it isn't your board, the capture box is wrong.
 
