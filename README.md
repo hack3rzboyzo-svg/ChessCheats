@@ -120,10 +120,13 @@ python3 -m pip install --user --break-system-packages -r requirements.txt
 ![Docs/banned.jpg](Docs/applehelp.png)
 
 ## Usage
-1. Run calibrate.py,note the script will always assume that the board is there so don't move your tabs.
-2. Start the tool. The control window opens.
-3. Pick a speed. Keep dumbness at 6 unless you know better. Press **Start**.
-4. **Start a new game** so the starting position is on screen (Be sure nothing is blocking the actual chess board). The log shows:
+1. Run calibrate.py, note the script will always assume that the board is there so don't move your tabs.
+2. 
+ ![Docs/banned.jpg](Docs/Calibrate.png)
+
+3. Start the tool. The control window opens.
+4. Pick a speed. Keep dumbness at 6 unless you know better. Press **Start**.
+5. **Start a new game** so the starting position is on screen (Be sure nothing is blocking the actual chess board). The log shows:
    
 
 ```
